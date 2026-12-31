@@ -13,6 +13,9 @@
     <Nullable>enable</Nullable>
     <AssemblyName>SptarkyCompanion</AssemblyName>
     <RootNamespace>SptarkyCompanion</RootNamespace>
+    <!-- Kept in step with DeclaredVersion in ModMetadata.cs. The manager reads this one from the
+         file, and left at its default the companion shows up in the mod list as 1.0.0. -->
+    <Version>1.3.0</Version>
     <!-- A mod is loaded by the server; it must not drag its own copies of SPT's assemblies
          into user/mods, or two versions of the same type end up in the process. -->
     <EnableDynamicLoading>true</EnableDynamicLoading>
@@ -31,13 +34,22 @@
     <SptDir41 Condition="'$(SptDir41)' == ''">D:\SPT41\SPT_Runtime</SptDir41>
     <SptDir Condition="'$(TargetFramework)' == 'net9.0'">$(SptDir40)</SptDir>
     <SptDir Condition="'$(TargetFramework)' == 'net10.0'">$(SptDir41)</SptDir>
+    <!-- 5.0 is also net10.0, so the framework cannot tell it from 4.1. SptLine=5.0 selects it. -->
+    <SptDir50 Condition="'$(SptDir50)' == ''">D:\SPT50\SPT_Runtime</SptDir50>
+    <SptDir Condition="'$(SptLine)' == '5.0'">$(SptDir50)</SptDir>
+  </PropertyGroup>
+
+  <!-- Its own folders, or the 4.1 and 5.0 builds would overwrite each other. -->
+  <PropertyGroup Condition="'$(SptLine)' == '5.0'">
+    <OutputPath>bin\$(Configuration)-spt5.0\</OutputPath>
+    <IntermediateOutputPath>obj\$(Configuration)-spt5.0\</IntermediateOutputPath>
   </PropertyGroup>
 
   <!-- Fail here, with the path in the message, rather than 200 lines into a reference-resolution
        cascade that never names the missing install. -->
   <Target Name="CheckSptDir" BeforeTargets="BeforeBuild">
     <Error Condition="!Exists('$(SptDir)\SPTarkov.Server.Core.dll')"
-           Text="No SPT install at '$(SptDir)' (no SPTarkov.Server.Core.dll). Building $(TargetFramework) needs one; override with -p:SptDir40=... or -p:SptDir41=..." />
+           Text="No SPT install at '$(SptDir)' (no SPTarkov.Server.Core.dll). Building $(TargetFramework) needs one; override with -p:SptDir40=..., -p:SptDir41=... or -p:SptDir50=..." />
   </Target>
 
   <ItemGroup>

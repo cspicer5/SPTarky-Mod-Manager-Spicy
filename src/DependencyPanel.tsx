@@ -16,6 +16,8 @@ function statusLabel(r: DependencyReport): { text: string; className: string } {
       return { text: "Not installed", className: "dep-chip-missing" };
     case "outdated":
       return { text: `Have v${r.installedVersion}, needs v${r.version}`, className: "dep-chip-outdated" };
+    case "disabled":
+      return { text: "Installed, but disabled", className: "dep-chip-outdated" };
     case "no-compatible-build":
       // Installing cannot fix this, so it must not read like the others.
       return { text: "No build for your SPT version", className: "dep-chip-blocked" };
@@ -68,6 +70,7 @@ export function DependencyRow({
 export default function DependencyPanel({
   title,
   rows,
+  wrongSpt = [],
   busy,
   note,
   onInstall,
@@ -76,6 +79,8 @@ export default function DependencyPanel({
 }: {
   title: string;
   rows: { mod: string; reports: DependencyReport[] }[];
+  /** Mods whose files target another SPT, so the game or server will not load them. */
+  wrongSpt?: { mod: string; builtFor: string; stopsServer?: boolean }[];
   busy: boolean;
   note?: string;
   onInstall: (r: DependencyReport) => void;
@@ -104,7 +109,29 @@ export default function DependencyPanel({
 
         {note && <p className="compare-note">{note}</p>}
 
-        {rows.length === 0 ? (
+        {wrongSpt.length > 0 && (
+          <div className="dep-group">
+            <p className="dep-group-title">Built for another SPT version, so these will not load:</p>
+            <ul className="dep-list">
+              {wrongSpt.map((w) => (
+                <li key={`${w.mod}-${w.builtFor}`} className="dep-row">
+                  <div className="dep-info">
+                    <span className="dep-name">{w.mod}</span>
+                    <span className="meta-chip dep-chip-missing">Built for SPT {w.builtFor}</span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+            {wrongSpt.some((w) => w.stopsServer) && (
+              <p className="dep-group-title">
+                The server may refuse to load any mods while a server mod for another SPT is enabled. Disable, update or
+                remove it.
+              </p>
+            )}
+          </div>
+        )}
+
+        {rows.length === 0 && wrongSpt.length > 0 ? null : rows.length === 0 ? (
           <p className="empty-list">Nothing missing — every mod has what it needs.</p>
         ) : (
           <>
@@ -130,9 +157,9 @@ export default function DependencyPanel({
         )}
 
         <p className="compare-note">
-          Read from the catalogue's own dependency data, for the SPT version you have — so an offered build is one
-          that runs on your install, never simply the newest published. Mods that declare nothing are not listed,
-          and silence from the catalogue is not proof a mod is self-contained.
+          Read from the catalogue's dependency data and from the mod files themselves. An offered build is one made
+          for the SPT version you have, never simply the newest published. A mod that declares nothing in either
+          place is not listed, which is not proof that it needs nothing.
         </p>
       </div>
     </div>

@@ -128,7 +128,7 @@ With it, the **server pane** compares a host against your install row for row, a
 - **Prepatchers come with their plugin** (companion 1.3.0). Pulling a plugin also pulls the prepatchers the host's own install records say came with it, then any prepatcher those reference that you lack — BlackDiv's needs MoreBotsPrepatch, and without it the game crashes at raid start. Missing prepatchers can also be installed from the server's Prepatchers list, and Match server includes them. An older companion cannot send them; the pane says so and names the fix.
 - **No catalogue ID needed to pull.** A plugin installed by hand on the host is copied from the host. The catalogue is still never searched by a file name: if the host cannot send it, the row says to install it by hand.
 
-- **Two builds.** SPT 4.0 runs on .NET 9 and SPT 4.1 on .NET 10, and an assembly for one cannot load on the other. The installer picks the right build for the SPT version it detects, and refuses rather than guesses if it cannot tell.
+- **One build per SPT line** (4.0, 4.1 and 5.0). SPT 4.0 runs on .NET 9 and 4.1 onwards on .NET 10, and an assembly for one cannot load on the other. The installer picks the right build for the SPT version it detects, and refuses rather than guesses if it cannot tell.
 - **Read-only in both directions.** Nothing is ever sent to the host, and nothing on it is changed. A host whose own records are wrong has to be fixed on that machine.
 - **An optional access token**, off by default. Switched on without a token set, it refuses everything rather than nothing. This app cannot send a token yet, so switching it on also shuts this app out — leave it off for now.
 
@@ -178,8 +178,8 @@ These date from an early version — the interface has moved on since.
 ### Prerequisites
 - [Node.js](https://nodejs.org/) 18 or later (developed against 24 LTS)
 - Windows — the app assumes Windows-style SPT conventions; untested elsewhere
-- An existing SPT 4.x install
-- To build the companion: the .NET 9 **and** .NET 10 SDKs, plus an SPT 4.0 and an SPT 4.1 install to compile against
+- An existing SPT 4.x or 5.x install
+- To build the companion: the .NET 9 **and** .NET 10 SDKs, plus an SPT 4.0, 4.1 and 5.0 install to compile against (`--only spt5.0` builds a single line)
 
 ### Development
 
@@ -197,7 +197,7 @@ For UI-only iteration, `npm run dev` runs Vite alone. In that mode `window.modMa
 ### Tests and audits
 
 ```bash
-npm test                                   # 33 suites; checks that need a real SPT install skip when there isn't one
+npm test                                   # 34 suites; checks that need a real SPT install skip when there isn't one
 npm run audit:forge -- "D:\SPT"            # catalogue matching against a real install
 npm run audit:headless -- "D:\SPT" "D:\SPT_Headless"
 npm run audit:server -- <host>:6969 "D:\SPT"   # parity against a live server
@@ -208,7 +208,7 @@ The audits run the app's real code against a real install and report what they f
 ### Building a release
 
 ```bash
-npm run build:companion        # both companion builds -> companion/dist/spt4.0 and spt4.1
+npm run build:companion        # one companion build per SPT line -> companion/dist/spt4.0, spt4.1, spt5.0
 npm run build                  # renderer + main process
 npx electron-builder --win dir "-c.win.signAndEditExecutable=false"
 ```
@@ -218,10 +218,10 @@ Then apply the icon and version details to `release/win-unpacked/SPTarky Mod Man
 - **Why not `npm run electron:build`?** On Windows, electron-builder extracts a `winCodeSign` bundle containing macOS symlinks, which Windows refuses to create without Developer Mode or elevation, so the build fails before packaging. The command above skips signing entirely.
 - **Why not electron-builder's `zip` target?** It repackages `win-unpacked` from scratch, wiping the icon and version details applied afterwards — one early release shipped an exe calling itself "Electron".
 - **The zip name has no version in it, on purpose.** It is what the in-app updater downloads, so a fixed name means the updater cannot miss it, and `releases/latest/download/SPTarky-Mod-Manager-Spicy-win-x64.zip` is a permanent link.
-- **`build:companion` output is gitignored** and built per release. It needs SPT installs to compile against (SPT publishes no NuGet packages); point it elsewhere with `--spt40` / `--spt41`:
+- **`build:companion` output is gitignored** and built per release. It needs SPT installs to compile against (SPT publishes no NuGet packages); point it elsewhere with `--spt40` / `--spt41` / `--spt50`:
 
 ```bash
-node scripts/build-companion.js --spt40 "D:\SPT\SPT" --spt41 "D:\SPT41\SPT_Runtime"
+node scripts/build-companion.js --spt40 "D:\SPT\SPT" --spt41 "D:\SPT41\SPT_Runtime" --spt50 "D:\SPT50\SPT_Runtime"
 ```
 
 > **Check `git diff package.json` after a build that FAILED.** electron-builder rewrites `package.json` while it packages and restores it when it finishes. A build that dies partway leaves the trimmed copy in place, silently dropping `scripts`, `devDependencies` and the `build` block — nothing looks wrong until `npm test` reports *"Missing script: test"*. Restore with `git checkout package.json`.
@@ -338,6 +338,7 @@ The catalogue allows roughly 300 requests / 60s per IP and answers `429` with `R
 - [x] Dependency checks
 - [x] The server companion, server parity, installing from the host, bundle sync
 - [x] SPT 4.1 support
+- [x] SPT 5.0 support, including warnings for mods built for another SPT
 - [x] In-app self-update
 
 **Open**

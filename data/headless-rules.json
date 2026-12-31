@@ -38,7 +38,7 @@
   "rules": [
     {
       "id": "spt-core",
-      "match": { "folder": ["spt"] },
+      "match": { "folder": ["spt", "sptushonka"] },
       "class": "required",
       "why": "SPT's own client plugin. Present in every SPT client, headless included."
     },

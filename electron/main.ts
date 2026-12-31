@@ -53,6 +53,7 @@ import {
   checkModDependencies,
   fetchDependencies,
   flattenDependencies,
+  catalogueVersion,
   type DependencyReport,
   type InstalledIndex
 } from "./dependencies";
@@ -91,7 +92,8 @@ import {
 } from "./sptServer";
 import { installModFromServer, installAddonFromServer, MOD_HALVES, type ModHalf, type ServerPullOptions } from "./serverFiles";
 import { pullPrepatchersFromServer, serverPatchers, serverPatchersOwnedBy, type PrepatcherPullResult } from "./serverPatchers";
-import { isSptOwnPatcher } from "./modManager";
+import { findForgeModsByGuid, isSptOwnPatcher } from "./modManager";
+import { wrongSptFor, findUnmetDependencies, groupUnmet, satisfiesDependencyRange } from "./localDependencies";
 import {
   readInstallState,
   installCompanion,
@@ -289,9 +291,13 @@ function scanInstance(target: InstanceId): ModInfo[] {
   const sources = loadInstanceSources(roots.clientRoot);
   return scanMods(roots.clientRoot, roots.serverRoot).map((mod) => {
     const source = sources[mod.id] ?? sources[mod.originalName];
+    // What the files were built for outranks what they declare: a range can be left open, but a
+    // plugin for the other loader does not load whatever it says.
+    const builtForSpt = wrongSptFor(mod, instanceVersion ?? undefined);
     return {
       ...mod,
-      sptCompatibility: checkSptCompatibility(mod.sptVersion, instanceVersion ?? undefined),
+      builtForSpt,
+      sptCompatibility: builtForSpt ? "incompatible" : checkSptCompatibility(mod.sptVersion, instanceVersion ?? undefined),
       sourceUrl: source?.url,
       sourceRepo: source?.repo
     };
@@ -785,6 +791,14 @@ function localSptVersion(): string | undefined {
  * ========================================================================== */
 
 /**
+ * A version worth holding a requirement against. One that is only the compiler's stamp is not:
+ * MoreBotsAPI 2.1.2 is stamped 0.0.1, and calling it too old would be wrong.
+ */
+function comparableVersion(mod: ModInfo): string | undefined {
+  return mod.versionSource === "assembly" ? undefined : mod.version;
+}
+
+/**
  * What is installed and at which version, in the two ways a dependency can be recognised.
  *
  * Versions and not merely presence: a dependency is only worth raising when the mod needs
@@ -797,29 +811,71 @@ function installedDependencyIndex(): InstalledIndex {
   const byCatalogueId = new Map<number, string | undefined>();
   if (!roots) return { byGuid, byCatalogueId };
 
-  const mods = scanInstance("main");
+  // A mod built for another SPT is on disk but never loads, so it satisfies nothing. That is the
+  // normal state of affairs right after moving an install from 4.1 to 5.0.
+  const mods = scanInstance("main").filter((m) => !m.builtForSpt);
   for (const mod of mods) {
-    if (mod.guid) byGuid.set(mod.guid.toLowerCase(), mod.version);
+    if (mod.guid) byGuid.set(mod.guid.toLowerCase(), comparableVersion(mod));
   }
   const ids = forgeIdsByFolder(roots.clientRoot);
   const byFolder = new Map(mods.map((m) => [m.originalName, m]));
   for (const [folder, modId] of Object.entries(ids)) {
     const id = Number(modId);
     if (!Number.isFinite(id)) continue;
+    if (!byFolder.has(folder)) continue; // a match remembered for a mod since removed
     // A package's halves share a catalogue id; either half proves it is installed, and the
     // one carrying a readable version is the more useful answer.
     const existing = byCatalogueId.get(id);
-    const version = byFolder.get(folder)?.version;
+    const version = comparableVersion(byFolder.get(folder)!);
     if (existing === undefined) byCatalogueId.set(id, version);
   }
   return { byGuid, byCatalogueId };
 }
 
+/**
+ * What the installed mods' own files ask for and do not get, as rows for the same panel.
+ *
+ * This is the half that works without the catalogue knowing anything: see localDependencies.ts.
+ * The catalogue is asked only where to GET what is missing, and a failure there still leaves the
+ * finding standing.
+ */
+async function localDependencyRows(spt: string): Promise<{ mod: string; guid?: string; reports: DependencyReport[] }[]> {
+  const roots = rootsFor("main");
+  if (!roots) return [];
+  const mods = scanInstance("main").filter((m) => !m.builtForSpt && (m.type === "client" || m.type === "server"));
+  const unmet = findUnmetDependencies(
+    mods.map((m) => ({
+      name: m.name,
+      type: m.type as "client" | "server",
+      enabled: m.enabled,
+      version: comparableVersion(m),
+      path: resolveModPath(roots.clientRoot, roots.serverRoot, m)
+    })),
+    ["sptushonka", "spt"].map((own) => path.join(roots.clientRoot, "BepInEx", "plugins", own)),
+    satisfiesDependencyRange
+  );
+  if (unmet.length === 0) return [];
+  const known = await findForgeModsByGuid([...new Set(unmet.map((u) => u.guid))], spt).catch(
+    () => new Map<string, { modId: number; name: string; version?: string; link?: string }>()
+  );
+  return groupUnmet(unmet, known).map((row) => ({ ...row, guid: mods.find((m) => m.name === row.mod)?.guid }));
+}
+
 /** What one mod needs — used when installing it, so the answer arrives with the install. */
-ipcMain.handle("check-mod-dependencies", async (_event, modId: number, version: string) => {
+ipcMain.handle("check-mod-dependencies", async (_event, modId: number, version: string, guid?: string) => {
   const spt = localSptVersion();
   if (!spt) return { success: false, message: "Set the SPT version before checking dependencies." };
   const check = await checkModDependencies(Number(modId), String(version), spt, installedDependencyIndex());
+  if (guid) {
+    const own = (await localDependencyRows(spt)).filter((r) => r.guid?.toLowerCase() === guid.toLowerCase());
+    for (const report of own.flatMap((r) => r.reports)) {
+      if (check.reports.some((r) => r.guid?.toLowerCase() === report.guid?.toLowerCase() && r.status !== "satisfied")) continue;
+      check.reports.push(report);
+      if (report.status === "missing") check.missing.push(report);
+      else if (report.status === "no-compatible-build") check.unavailable.push(report);
+      else check.outdated.push(report);
+    }
+  }
   return { success: true, check };
 });
 
@@ -846,7 +902,8 @@ ipcMain.handle("check-all-dependencies", async () => {
   for (const mod of mods) {
     const id = ids[mod.originalName];
     if (!id || !mod.version) continue;
-    const key = `${id}:${mod.version}`;
+    if (mod.builtForSpt) continue; // it does not load, so what it needs is beside the point
+    const key = `${id}:${catalogueVersion(mod.version)}`;
     if (!owner.has(key)) {
       owner.set(key, mod.name);
       pairs.push(key);
@@ -859,8 +916,20 @@ ipcMain.handle("check-all-dependencies", async () => {
     const reports = flattenDependencies(raw, installed).filter((r) => r.status !== "satisfied" || r.conflict);
     if (reports.length) rows.push({ mod: owner.get(key) ?? key, reports });
   }
+  for (const { mod, reports } of await localDependencyRows(spt)) {
+    const row = rows.find((r) => r.mod === mod);
+    // The catalogue's entry for the same dependency already says it, with a download attached.
+    const fresh = reports.filter((r) => !row?.reports.some((x) => x.guid?.toLowerCase() === r.guid?.toLowerCase()));
+    if (row) row.reports.push(...fresh);
+    else if (fresh.length) rows.push({ mod, reports: fresh });
+  }
   return {
     success: true,
+    wrongSpt: mods.filter((m) => m.enabled && m.builtForSpt).map((m) => ({
+      mod: m.name,
+      builtFor: m.builtForSpt!,
+      stopsServer: m.type === "server" && !!m.sptVersion
+    })),
     rows,
     checked: pairs.length,
     answered: lookup.byMod.size,
@@ -3469,8 +3538,8 @@ ipcMain.handle("import-mod-list", async () => {
  * real, and guessing one breaks the other two.
  */
 function bundledCompanionDll(sptVersion: string | undefined): string | undefined {
-  // WHICH build comes first, because there are now two: SPT 4.1 moved the server to .NET 10 and
-  // a 4.0 server cannot load that assembly. No line, no path — see companionLineFor for why a
+  // WHICH build comes first, because there is one per SPT line: 4.1 moved the server to .NET 10
+  // and a 4.0 server cannot load that assembly. No line, no path — see companionLineFor for why a
   // guess is worse than a refusal here.
   const line = companionLineFor(sptVersion);
   if (!line) return undefined;

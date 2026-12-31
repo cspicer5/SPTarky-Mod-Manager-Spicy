@@ -86,6 +86,10 @@ export interface ModInfo {
   catalogueGuid?: string;
   linkedModName?: string; // display name of a "linked" mod (e.g. a loose file from the same install) — removing one removes the other
   sptVersion?: string;
+  /** Which loader the files target, and the SPT library version they link to. */
+  build?: { kind: "mono" | "il2cpp" | "js"; spt?: string };
+  /** Set when the files were built for an SPT this install is not, so the mod cannot load. */
+  builtForSpt?: string;
   sptCompatibility?: "compatible" | "incompatible" | "unknown"; // SPT version declared by the mod vs. this instance
   packageId?: string; // parts installed from the same archive share this id
   // true = this mod joined its package by folder-name similarity rather than by an install

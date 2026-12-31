@@ -20,7 +20,7 @@ export const COMPANION_FOLDER = "SptarkyCompanion";
 export const COMPANION_DLL = "SptarkyCompanion.dll";
 
 /** The SPT line a companion build is for, and the folder it ships in. */
-export type CompanionLine = "spt4.0" | "spt4.1";
+export type CompanionLine = "spt4.0" | "spt4.1" | "spt5.0";
 
 /**
  * Which companion build an SPT version needs.
@@ -29,11 +29,14 @@ export type CompanionLine = "spt4.0" | "spt4.1";
  * the 4.1 mod API is not the 4.0 one, so the two builds are not interchangeable in either
  * direction — this is the one decision that keeps them apart.
  *
- * Returns undefined rather than a default when the version is unknown or is not 4.x. Guessing
+ * SPT 5.0 stayed on .NET 10 and kept the 4.1 mod API, but gets a build of its own, compiled
+ * against its own assemblies, so that nothing rests on that staying true.
+ *
+ * Returns undefined rather than a default when the version is unknown or is not 4.x or 5.x. Guessing
  * would put a DLL the server cannot load into user/mods, and THAT failure is silent from here:
  * the file is present, the install reports success, and the companion simply never answers.
  *
- * A minor above 1 gets the newest build there is. That is an assumption about a version that
+ * A later minor gets the newest build of its major. That is an assumption about a version that
  * does not exist yet, and it is the only defensible one — but it is why this returns a line
  * rather than pretending to know a runtime.
  */
@@ -41,6 +44,7 @@ export function companionLineFor(sptVersion: string | undefined): CompanionLine 
   if (!sptVersion) return undefined;
   const parsed = /^(\d+)\.(\d+)/.exec(sptVersion.trim());
   if (!parsed) return undefined;
+  if (Number(parsed[1]) === 5) return "spt5.0";
   if (Number(parsed[1]) !== 4) return undefined;
   return Number(parsed[2]) >= 1 ? "spt4.1" : "spt4.0";
 }
@@ -75,7 +79,7 @@ export function readInstallState(serverRoot: string | undefined, bundledDll: str
     return {
       canInstall: false,
       installed: false,
-      reason: "The SPT version of this instance could not be determined, so the manager cannot tell which companion build it needs. Set the version manually and try again."
+      reason: "There is no companion build for this instance: its SPT version could not be determined, or is not 4.x or 5.x. If the version shown is wrong, set it manually and try again."
     };
   }
   if (!serverRoot) {

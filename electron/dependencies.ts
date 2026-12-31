@@ -57,6 +57,8 @@ export type DependencyStatus =
   | "missing"
   /** Installed, but OLDER than the version required. Actionable as an upgrade. */
   | "outdated"
+  /** Installed but switched off, so it does not load. Enabling it is the fix. */
+  | "disabled"
   /** Not installed, and NO build fits this SPT version. Installing cannot fix it. */
   | "no-compatible-build";
 
@@ -84,6 +86,8 @@ export interface DependencyReport {
   transitive: boolean;
   /** The dependency that pulled this one in, for transitive entries. */
   via?: string;
+  /** Read out of the mod's own files rather than the catalogue. */
+  fromFiles?: boolean;
 }
 
 export interface DependencyLookup {
@@ -92,6 +96,14 @@ export interface DependencyLookup {
   /** Requested keys the catalogue did not answer for — NOT the same as "no dependencies". */
   unknown: Set<string>;
   error?: string;
+}
+
+/**
+ * The version as the catalogue writes it. An assembly version has four parts, so a mod read as
+ * 5.0.1.0 is the catalogue's 5.0.1 — and asking for the former gets no answer at all.
+ */
+export function catalogueVersion(version: string): string {
+  return version.trim().replace(/^v/i, "").replace(/^(\d+\.\d+\.\d+)\.0$/, "$1");
 }
 
 /** The catalogue caps a query's length; batching keeps each URL comfortably short. */
@@ -300,7 +312,7 @@ export async function checkModDependencies(
   installed: InstalledIndex,
   fetchImpl: typeof fetch = fetch
 ): Promise<DependencyCheck> {
-  const key = `${modId}:${version}`;
+  const key = `${modId}:${catalogueVersion(version)}`;
   const lookup = await fetchDependencies([key], sptVersion, fetchImpl);
   const raw = lookup.byMod.get(key);
   const reports = raw ? flattenDependencies(raw, installed) : [];

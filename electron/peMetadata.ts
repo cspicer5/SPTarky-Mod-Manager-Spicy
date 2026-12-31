@@ -50,6 +50,24 @@ export interface AssemblyModMetadata {
   assemblyVersion?: string;
 }
 
+/** Another mod this one says it needs, as written in its own assembly. */
+export interface DeclaredDependency {
+  guid: string;
+  /** A version or range, when one was given. */
+  version?: string;
+  /** False for a soft dependency: used when present, not needed. */
+  required: boolean;
+}
+
+/** Everything a mod's DLL declares about itself and what it needs. */
+export interface AssemblyDeclarations {
+  /** Every [BepInPlugin] GUID in the file. One DLL can hold several plugins. */
+  pluginGuids: string[];
+  /** The server mod's GUID, when the file holds one. */
+  serverGuid?: string;
+  dependencies: DeclaredDependency[];
+}
+
 /* --- PE structure ------------------------------------------------------------------ */
 
 interface Section {
@@ -566,11 +584,25 @@ export function readAssemblyVersionStrings(buf: Buffer): { informational?: strin
  * to guess field roles by shape because "the field ORDER VARIES from mod to mod". Reading
  * the setter name removes the guessing entirely.
  */
-function readAbstractModMetadata(t: Tables): AssemblyModMetadata | null {
+function readAbstractModMetadata(
+  t: Tables,
+  onDependencies?: (literals: string[]) => void
+): AssemblyModMetadata | null {
   const typeDefCount = t.rowCounts[T.TypeDef];
   if (!typeDefCount) return null;
 
-  // Find a type whose base class is named AbstractModMetadata.
+  // SPT 4.1 replaced the base class with the INTERFACE IModMetadata, and 5.0 kept it. Looking
+  // only at base classes read nothing from any 4.1 or 5.0 server mod: identity fell back to the
+  // string scan, and the declared SPT version was lost altogether.
+  const implementers = new Set<number>();
+  for (let i = 1; i <= t.rowCounts[T.InterfaceImpl]; i++) {
+    const row = readRow(t, T.InterfaceImpl, i);
+    if (!row || (row[1] & 0x03) !== 1) continue; // TypeRef: the interface lives in SPT's assembly
+    const tr = readRow(t, T.TypeRef, row[1] >>> 2);
+    if (tr && readString(t, tr[1]) === "IModMetadata") implementers.add(row[0]);
+  }
+
+  // Find a type whose base class is named AbstractModMetadata, or which implements IModMetadata.
   let target: { methodStart: number; methodEnd: number } | null = null;
   for (let i = 1; i <= typeDefCount; i++) {
     const td = readRow(t, T.TypeDef, i);
@@ -586,7 +618,7 @@ function readAbstractModMetadata(t: Tables): AssemblyModMetadata | null {
       const bd = readRow(t, T.TypeDef, rowIdx);
       if (bd) baseName = readString(t, bd[1]);
     }
-    if (baseName !== "AbstractModMetadata") continue;
+    if (baseName !== "AbstractModMetadata" && !implementers.has(i)) continue;
 
     const methodStart = td[5];
     const next = readRow(t, T.TypeDef, i + 1);
@@ -607,7 +639,7 @@ function readAbstractModMetadata(t: Tables): AssemblyModMetadata | null {
     // are also covered because the same ldstr/ret shape appears there.
     const body = readMethodBody(t, rva);
     if (!body) continue;
-    harvestIlStrings(t, body, methodName, found);
+    harvestIlStrings(t, body, methodName, found, onDependencies);
   }
 
   return Object.keys(found).length > 0 ? found : null;
@@ -654,8 +686,18 @@ function readMethodBody(t: Tables, rva: number): Buffer | null {
  */
 const CONVERSION_METHODS = new Set(["op_Implicit", "op_Explicit", "Parse", "TryParse", ".ctor"]);
 
-function harvestIlStrings(t: Tables, il: Buffer, methodName: string, out: AssemblyModMetadata): void {
+function harvestIlStrings(
+  t: Tables,
+  il: Buffer,
+  methodName: string,
+  out: AssemblyModMetadata,
+  /** Receives the literals that built ModDependencies, in order. */
+  onDependencies?: (literals: string[]) => void
+): void {
   let pendingString: string | null = null;
+  // Every literal since the last field store. A dictionary initialiser is a run of
+  // `ldstr guid; ldstr range; newobj Range; callvirt Add`, closed by the store into its field.
+  let literals: string[] = [];
 
   for (let p = 0; p < il.length; ) {
     const op = il[p];
@@ -665,6 +707,7 @@ function harvestIlStrings(t: Tables, il: Buffer, methodName: string, out: Assemb
       if (p + 5 > il.length) break;
       const token = il.readUInt32LE(p + 1);
       pendingString = readUserString(t, token & 0x00ffffff);
+      if (pendingString !== null) literals.push(pendingString);
       p += 5;
       continue;
     }
@@ -679,15 +722,17 @@ function harvestIlStrings(t: Tables, il: Buffer, methodName: string, out: Assemb
       // That is why every server mod came back empty on the first attempt.
       if (p + 5 > il.length) break;
       const token = il.readUInt32LE(p + 1);
-      if ((token >>> 24) === T.Field && pendingString !== null) {
+      if ((token >>> 24) === T.Field) {
         const fieldRow = readRow(t, T.Field, token & 0x00ffffff);
         if (fieldRow) {
           // "<ModGuid>k__BackingField" -> "ModGuid"
           const raw = readString(t, fieldRow[1]);
-          const backing = /^<(.+)>k__BackingField$/.exec(raw);
-          assignMetadataField(backing ? backing[1] : raw, pendingString, out);
+          const field = /^<(.+)>k__BackingField$/.exec(raw)?.[1] ?? raw;
+          if (field === "ModDependencies") onDependencies?.(literals);
+          else if (pendingString !== null) assignMetadataField(field, pendingString, out);
         }
       }
+      literals = [];
       pendingString = null;
       p += 5;
       continue;
@@ -707,7 +752,11 @@ function harvestIlStrings(t: Tables, il: Buffer, methodName: string, out: Assemb
         const mr = readRow(t, T.MemberRef, rowIdx);
         if (mr) calleeName = readString(t, mr[1]);
       }
-      if (calleeName && pendingString !== null && calleeName.startsWith("set_")) {
+      if (calleeName === "set_ModDependencies") {
+        onDependencies?.(literals);
+        literals = [];
+        pendingString = null;
+      } else if (calleeName && pendingString !== null && calleeName.startsWith("set_")) {
         assignMetadataField(calleeName.slice(4), pendingString, out);
         pendingString = null;
       } else if (calleeName && CONVERSION_METHODS.has(calleeName)) {
@@ -738,6 +787,22 @@ function harvestIlStrings(t: Tables, il: Buffer, methodName: string, out: Assemb
 
     p += ilOperandLength(il, p);
   }
+  if (methodName === "get_ModDependencies" && literals.length) onDependencies?.(literals);
+}
+
+/** Pairs up `guid, range, guid, range…`. A GUID without a range after it stands alone. */
+function pairDependencyLiterals(literals: string[]): DeclaredDependency[] {
+  const isRange = (s: string) => /^\s*(?:[~^<>=]|v?\d|\*)/i.test(s);
+  const out: DeclaredDependency[] = [];
+  for (let i = 0; i < literals.length; i++) {
+    const guid = literals[i].trim();
+    if (!guid || isRange(guid)) continue;
+    const next = literals[i + 1];
+    const version = next !== undefined && isRange(next) ? next.trim() : undefined;
+    if (version !== undefined) i++;
+    out.push({ guid, version, required: true });
+  }
+  return out;
 }
 
 function assignMetadataField(property: string, value: string, out: AssemblyModMetadata): void {
@@ -780,6 +845,7 @@ function readUserString(t: Tables, index: number): string | null {
 function ilOperandLength(il: Buffer, p: number): number {
   const op = il[p];
   if (op === 0xfe) return 2; // two-byte opcode prefix; operands handled conservatively
+  if (op === 0x21 || op === 0x23) return 9; // ldc.i8, ldc.r8 — before the range below claims them
   // Inline int32 / token / float32 style operands.
   if (
     (op >= 0x20 && op <= 0x23) ||
@@ -800,9 +866,6 @@ function ilOperandLength(il: Buffer, p: number): number {
   ) {
     return 5;
   }
-  if (op === 0x22) return 5;
-  if (op === 0x23) return 9; // ldc.r8
-  if (op === 0x21) return 9; // ldc.i8
   if (op === 0x45) return 5; // switch handled crudely; the scan tolerates imprecision
   if (
     (op >= 0x0e && op <= 0x13) ||
@@ -908,6 +971,66 @@ export function readAssemblyReferences(buf: Buffer): AssemblyReferenceInfo {
     return { managed: true, name, version: ownVersion, references, embeddedResources };
   } catch {
     return { managed: true };
+  }
+}
+
+/* --- What a mod says it needs -------------------------------------------------------- */
+
+/** Calls `visit` for every custom attribute whose type is defined in another assembly. */
+function eachReferencedAttribute(t: Tables, visit: (typeName: string, value: Buffer, signature: Buffer | null) => void): void {
+  for (let i = 1; i <= t.rowCounts[T.CustomAttribute]; i++) {
+    const row = readRow(t, T.CustomAttribute, i);
+    if (!row || (row[1] & 0x07) !== 3) continue; // MemberRef constructor
+    const mr = readRow(t, T.MemberRef, row[1] >>> 3);
+    if (!mr || (mr[0] & 0x07) !== 1) continue; // on a TypeRef
+    const tr = readRow(t, T.TypeRef, mr[0] >>> 3);
+    const value = blobAt(t, row[2]);
+    if (tr && value) visit(readString(t, tr[1]), value, blobAt(t, mr[2]));
+  }
+}
+
+/**
+ * [BepInDependency(guid, flags)] or [BepInDependency(guid, versionRange)].
+ *
+ * The constructor's signature says which: its second parameter is a string (0x0e) or the
+ * DependencyFlags enum. The value alone cannot, since a three-character version is as long as an
+ * int32. HardDependency is bit 1 and is the default, so a version always means "required".
+ */
+function decodeBepInDependency(value: Buffer, signature: Buffer | null): DeclaredDependency | null {
+  const [guid] = decodeStringArgs(value, 1);
+  if (!guid) return null;
+  // Signature: calling convention, parameter count, return type (void), then the parameters.
+  if (signature && signature[1] === 2 && signature[4] === 0x0e) {
+    return { guid, version: decodeStringArgs(value, 2)[1] ?? undefined, required: true };
+  }
+  const length = readCompressedUInt(value, 2);
+  const flagsAt = length ? length.next + length.value : value.length;
+  const flags = flagsAt + 4 <= value.length ? value.readUInt32LE(flagsAt) : 1;
+  return { guid, required: (flags & 1) === 1 };
+}
+
+/** Null when the file is not a managed assembly or cannot be read: "could not check". */
+export function readAssemblyDeclarations(buf: Buffer): AssemblyDeclarations | null {
+  try {
+    const image = parseCliImage(buf);
+    const tables = image && parseTables(image);
+    if (!tables) return null;
+    const out: AssemblyDeclarations = { pluginGuids: [], dependencies: [] };
+    eachReferencedAttribute(tables, (typeName, value, signature) => {
+      if (typeName === "BepInPlugin") {
+        const [guid] = decodeStringArgs(value, 1);
+        if (guid) out.pluginGuids.push(guid);
+      } else if (typeName === "BepInDependency") {
+        const dep = decodeBepInDependency(value, signature);
+        if (dep) out.dependencies.push(dep);
+      }
+    });
+    out.serverGuid = readAbstractModMetadata(tables, (literals) =>
+      out.dependencies.push(...pairDependencyLiterals(literals))
+    )?.guid;
+    return out;
+  } catch {
+    return null;
   }
 }
 

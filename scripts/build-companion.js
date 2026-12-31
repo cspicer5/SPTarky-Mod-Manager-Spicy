@@ -6,16 +6,19 @@
  * nearly went out with a companion that was built but never packaged. Now there is one command,
  * and `electron-builder` reads exactly what it produces.
  *
- * TWO builds come out, not one. SPT 4.0.x servers run on .NET 9 and 4.1.x on .NET 10, and a net10
+ * THREE builds come out, not one. SPT 4.0.x servers run on .NET 9 and 4.1.x on .NET 10, and a net10
  * assembly cannot be loaded by a net9 runtime at all — so one DLL genuinely cannot serve both.
- * They land in `companion/dist/spt4.0/` and `companion/dist/spt4.1/`, and the installer picks by
- * the SPT version it detected on the instance.
+ * SPT 5.0 is .NET 10 as well, and gets its own build against its own assemblies. They land in
+ * `companion/dist/<line>/`, and the installer picks by the SPT version it detected.
  *
  * The build needs an SPT install of EACH line to reference: SPT does not publish its assemblies
- * to a feed, and the ones that matter are the ones the target server actually runs. Both default
- * to this machine's installs and both are overridable:
+ * to a feed, and the ones that matter are the ones the target server actually runs. All default
+ * to this machine's installs and all are overridable:
  *
- *   node scripts/build-companion.js --spt40 "D:\SPT\SPT" --spt41 "D:\SPT41\SPT_Runtime"
+ *   node scripts/build-companion.js --spt40 "D:\SPT\SPT" --spt41 "D:\SPT41\SPT_Runtime" --spt50 "D:\SPT50\SPT_Runtime"
+ *
+ * `--only spt5.0` builds one line and leaves the others in dist/ as they are, for a machine that
+ * does not have every install.
  */
 const { execFileSync } = require("child_process");
 const fs = require("fs");
@@ -32,7 +35,8 @@ const outDir = path.join(companion, "dist");
  */
 const TARGETS = [
   { tfm: "net9.0", line: "spt4.0", prop: "SptDir40", flag: "--spt40" },
-  { tfm: "net10.0", line: "spt4.1", prop: "SptDir41", flag: "--spt41" }
+  { tfm: "net10.0", line: "spt4.1", prop: "SptDir41", flag: "--spt41" },
+  { tfm: "net10.0", line: "spt5.0", prop: "SptDir50", flag: "--spt50", extra: ["-p:SptLine=5.0"], config: "Release-spt5.0" }
 ];
 
 function argFor(flag) {
@@ -40,20 +44,26 @@ function argFor(flag) {
   return at >= 0 ? process.argv[at + 1] : undefined;
 }
 
-const args = ["build", companion, "-c", "Release"];
-for (const t of TARGETS) {
-  const dir = argFor(t.flag);
-  if (dir) args.push(`-p:${t.prop}=${dir}`);
+const only = argFor("--only");
+const selected = TARGETS.filter((t) => !only || t.line === only);
+if (selected.length === 0) {
+  console.error(`No such line "${only}". Known: ${TARGETS.map((t) => t.line).join(", ")}`);
+  process.exit(1);
 }
 
-console.log("Building the companion for SPT 4.0 (net9.0) and SPT 4.1 (net10.0)…");
-// No shell. `dotnet` is a real executable on every platform, and passing arguments through a
-// shell would put an SPT path containing spaces at the mercy of quoting rules.
-execFileSync("dotnet", args, { stdio: "inherit" });
+for (const t of selected) {
+  const args = ["build", companion, "-c", "Release", "-f", t.tfm, ...(t.extra ?? [])];
+  const dir = argFor(t.flag);
+  if (dir) args.push(`-p:${t.prop}=${dir}`);
+  console.log(`Building the companion for ${t.line} (${t.tfm})…`);
+  // No shell. `dotnet` is a real executable on every platform, and passing arguments through a
+  // shell would put an SPT path containing spaces at the mercy of quoting rules.
+  execFileSync("dotnet", args, { stdio: "inherit" });
+}
 
 fs.mkdirSync(outDir, { recursive: true });
-for (const t of TARGETS) {
-  const built = path.join(companion, "bin", "Release", t.tfm, "SptarkyCompanion.dll");
+for (const t of selected) {
+  const built = path.join(companion, "bin", t.config ?? "Release", t.tfm, "SptarkyCompanion.dll");
   if (!fs.existsSync(built)) {
     console.error(`The build reported success but produced no ${t.tfm} DLL at ${built}`);
     process.exit(1);
@@ -69,10 +79,15 @@ for (const t of TARGETS) {
   console.log(`Packaged ${target} — ${size} bytes, built ${mtime.toISOString()}`);
 }
 
-// The two must not be the same file. They are compiled against different SPT assemblies and for
-// different runtimes, so identical bytes means one of them was copied from the wrong place.
-const [a, b] = TARGETS.map((t) => fs.readFileSync(path.join(outDir, t.line, "SptarkyCompanion.dll")));
-if (a.equals(b)) {
-  console.error("Both builds produced byte-identical DLLs — one of them is not what it claims.");
-  process.exit(1);
+// No two may be the same file. They are compiled against different SPT assemblies, so identical
+// bytes means one of them was copied from the wrong place.
+const packaged = TARGETS.map((t) => ({ line: t.line, file: path.join(outDir, t.line, "SptarkyCompanion.dll") }))
+  .filter((x) => fs.existsSync(x.file))
+  .map((x) => ({ ...x, bytes: fs.readFileSync(x.file) }));
+for (const [i, a] of packaged.entries()) {
+  const twin = packaged.slice(i + 1).find((b) => a.bytes.equals(b.bytes));
+  if (twin) {
+    console.error(`${a.line} and ${twin.line} are byte-identical — one of them is not what it claims.`);
+    process.exit(1);
+  }
 }

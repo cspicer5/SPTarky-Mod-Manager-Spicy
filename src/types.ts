@@ -29,6 +29,8 @@ export interface ModInfo {
   installedAt?: string;
   manifestOnly?: boolean;
   sptVersion?: string; // SPT version constraint declared by the mod (read from the DLL)
+  /** Set when the files were built for an SPT this install is not, so the mod cannot load. */
+  builtForSpt?: string;
   sptCompatibility?: "compatible" | "incompatible" | "unknown"; // declared constraint vs. this instance's version
   packageId?: string; // parts installed from the same archive share this id
   packageInferred?: boolean; // joined its package by name similarity, not by an install record
@@ -65,7 +67,7 @@ export interface DependencyReport {
   guid?: string;
   name: string;
   slug?: string;
-  status: "satisfied" | "missing" | "outdated" | "no-compatible-build";
+  status: "satisfied" | "missing" | "outdated" | "disabled" | "no-compatible-build";
   conflict: boolean;
   installedVersion?: string;
   version?: string;
@@ -73,6 +75,8 @@ export interface DependencyReport {
   bytes?: number;
   transitive: boolean;
   via?: string;
+  /** Read out of the mod's own files rather than the catalogue. */
+  fromFiles?: boolean;
 }
 
 export interface DependencyCheck {
@@ -1156,7 +1160,8 @@ export interface ModManagerAPI {
   getInstalledCatalogueIds: () => Promise<Record<string, string>>;
   checkModDependencies: (
     modId: number,
-    version: string
+    version: string,
+    guid?: string
   ) => Promise<{ success: boolean; check?: DependencyCheck; message?: string }>;
   checkBundles: () => Promise<{
     success: boolean;
@@ -1190,6 +1195,8 @@ export interface ModManagerAPI {
   ) => () => void;
   checkAllDependencies: () => Promise<{
     success: boolean;
+    /** Installed mods whose files target another SPT. Their needs do not matter: they do not load. */
+    wrongSpt?: { mod: string; builtFor: string; stopsServer?: boolean }[];
     rows?: { mod: string; reports: DependencyReport[] }[];
     checked?: number;
     answered?: number;

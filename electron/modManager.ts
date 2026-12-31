@@ -7,6 +7,7 @@ import { path7za } from "7zip-bin";
 import { createExtractorFromFile } from "node-unrar-js";
 import { ModInfo, ModType, RegistryEntry, ModListComparison, ModFingerprint, VersionOrigin } from "./types";
 import { readAssemblyModMetadata, readAssemblyReferences, readAssemblyVersionStrings } from "./peMetadata";
+import { readModBuild, wrongSptFor } from "./localDependencies";
 import { getRegistryApiBase, modPageUrl, parseModRef, readCategoryLabel } from "./registry";
 
 /**
@@ -374,7 +375,9 @@ export const CLIENT_PATCHERS_DISABLED_DIR = ["BepInEx", "patchers.disabled"];
  * "spt/spt-core.dll" was removed). If SPT ever renames these files, the right move is to
  * widen this list — err on the side of not touching things.
  */
-const PROTECTED_CLIENT_PLUGIN_NAMES = new Set(["spt", "spt-core.dll"]);
+// SPT 5.0 did rename them: its client now lives in plugins/sptushonka (ConfigurationManager
+// included), which is why that folder read as "Configuration Manager 19.0", a removable mod.
+const PROTECTED_CLIENT_PLUGIN_NAMES = new Set(["spt", "spt-core.dll", "sptushonka"]);
 
 /**
  * Many client mods install as "plugins/Mod.dll" + "plugins/Mod/" (the folder holding
@@ -538,7 +541,7 @@ export function scanPatchers(clientRoot: string): LocalPatcher[] {
  * Prepatchers SPT itself ships. Reported like any other, but never copied: each install gets
  * its own from its own SPT, and one taken from a different SPT build would be wrong for it.
  */
-const SPT_OWN_PATCHERS = new Set(["spt-prepatch.dll"]);
+const SPT_OWN_PATCHERS = new Set(["spt-prepatch.dll", "sptushonka-prepatch.dll"]);
 
 export function isSptOwnPatcher(entry: string): boolean {
   return SPT_OWN_PATCHERS.has(entry.toLowerCase());
@@ -782,6 +785,11 @@ export function checkPatcherReferences(clientRoot: string): PatcherReferenceScan
   }
   dllBaseNames(path.join(clientRoot, "BepInEx", "core"), true).forEach((n) => available.add(n));
   dllBaseNames(path.join(clientRoot, "EscapeFromTarkov_Data", "Managed"), false).forEach((n) => available.add(n));
+  // SPT 5.0 is IL2CPP: the game's own assemblies are generated into BepInEx/interop on the first
+  // launch. Until that has happened they exist nowhere, so an unresolved name proves nothing.
+  const interop = dllBaseNames(path.join(clientRoot, "BepInEx", "interop"), false);
+  interop.forEach((n) => available.add(n));
+  const interopPending = interop.length === 0 && fs.existsSync(path.join(clientRoot, "GameAssembly.dll"));
 
   const checks: PatcherReferenceCheck[] = read.map(({ rel, entry, info }) => {
     if (!info.managed) return { entry, relPath: rel, managed: false, unresolved: [] };
@@ -795,6 +803,8 @@ export function checkPatcherReferences(clientRoot: string): PatcherReferenceScan
         // Costura-style and plain embedding both put "<name>.dll" somewhere in the resource name.
         return !embedded.some((res) => res.includes(`${n}.dll`));
       });
+    // Undefined is "could not check", which is the truth before the first launch.
+    if (interopPending && unresolved.length) return { entry, relPath: rel, assemblyName: info.name, managed: true };
     return { entry, relPath: rel, assemblyName: info.name, managed: true, unresolved: [...new Set(unresolved)] };
   });
 
@@ -1816,6 +1826,29 @@ export function checkSptCompatibility(
   if (actual.length === 0) return "unknown";
 
   /*
+   * `||` separates ALTERNATIVES, any one of which is enough.
+   *
+   * SPT 5.0 made this common overnight: "~4.1.0 || ~5.0.0" is how an author says one build serves
+   * both. Read as a single list it demanded 4.1 AND 5.0 at once, so 8 of the 50 most-downloaded
+   * mods for 5.0.1 were called incompatible with it — and the browser, left with only the builds
+   * that declare nothing, installed a 2023 Amands's Graphics on SPT 5.
+   */
+  const verdicts = modConstraint.split("||").map((range) => satisfiesRange(actual, range));
+  if (verdicts.includes(true)) return "compatible";
+  return verdicts.includes(false) ? "incompatible" : "unknown";
+}
+
+/** One alternative: every clause must hold. Undefined when nothing in it could be read. */
+function satisfiesRange(actual: number[], range: string): boolean | undefined {
+  // "5.0.0 - 5.0.1", inclusive at both ends. The spaces are what make it a range: "5.0.0-0" is a
+  // pre-release tag.
+  const hyphen = /^\s*v?(\d[\w.*]*)\s+-\s+v?(\d[\w.*]*)\s*$/i.exec(range);
+  if (hyphen) {
+    const upper = parseVersionParts(hyphen[2]);
+    return compareParts(actual, parseVersionParts(hyphen[1])) >= 0 && compareParts(actual.slice(0, upper.length), upper) <= 0;
+  }
+
+  /*
    * Constraints are a SPACE-SEPARATED LIST of clauses, all of which must hold.
    *
    * This used to treat the whole string as one clause: it stripped the leading operator and
@@ -1824,15 +1857,17 @@ export function checkSptCompatibility(
    * declared incompatible with the very version it targets, both on its badge and, once the
    * reinstall started honouring SPT versions, by being skipped entirely.
    */
-  const clauses = modConstraint.trim().split(/\s+/).filter(Boolean);
+  // An operator may stand apart from its version ("< 4.0.9"). Split there, the bare "4.0.9" that
+  // was left meant EXACTLY 4.0.9 — the opposite of what the author wrote.
+  const clauses = range.replace(/([<>=~^])\s+(?=v?\d)/gi, "$1").trim().split(/\s+/).filter(Boolean);
   let decided = false;
   for (const clause of clauses) {
     const verdict = satisfiesClause(actual, clause);
     if (verdict === undefined) continue; // unparseable clause — ignore rather than guess
     decided = true;
-    if (!verdict) return "incompatible";
+    if (!verdict) return false;
   }
-  return decided ? "compatible" : "unknown";
+  return decided ? true : undefined;
 }
 
 function parseVersionParts(v: string): number[] {
@@ -2064,6 +2099,7 @@ export function scanMods(clientRoot: string, serverRoot: string): ModInfo[] {
       assemblyGuid: metadata.guid,
       catalogueGuid: registryEntry?.forgeGuid,
       sptVersion: metadata.sptVersion,
+      build: modPath && (type === "client" || type === "server") ? readModBuild(modPath, type) : undefined,
       packageId: registryEntry?.packageId,
       installedAt: registryEntry?.installedAt,
       linkedModName: resolveLinkedName(registryEntry?.linkedModId),
@@ -2320,7 +2356,43 @@ export interface InstallResult {
   superseded?: SupersededMod[];
 }
 
+/**
+ * Installs an archive, and says so when what went in cannot load on this SPT.
+ *
+ * Said rather than refused: the file is the user's choice and removing it is one click. But the
+ * game skips a plugin built for the other loader silently, so nothing else would ever tell them.
+ */
 export async function installModFromArchive(
+  clientRoot: string,
+  serverRoot: string,
+  archivePath: string,
+  preferredDisplayName?: string,
+  forgeInfo?: ForgeInstallInfo
+): Promise<InstallResult> {
+  const startedAt = Date.now();
+  const result = await installArchive(clientRoot, serverRoot, archivePath, preferredDisplayName, forgeInfo);
+  if (!result.success) return result;
+  try {
+    const spt = detectSptSemver(clientRoot);
+    for (const entry of loadRegistry(clientRoot)) {
+      if (Date.parse(entry.installedAt) < startedAt || (entry.type !== "client" && entry.type !== "server")) continue;
+      const dir = entry.type === "client" ? p(clientRoot, CLIENT_PLUGINS_DIR) : p(serverRoot, SERVER_MODS_DIR);
+      const installed = path.join(dir, entry.id);
+      const { sptVersion } = readModMetadata(installed);
+      const builtFor = wrongSptFor({ type: entry.type, build: readModBuild(installed, entry.type), sptVersion }, spt);
+      if (builtFor) {
+        const alsoStops = entry.type === "server" && sptVersion ? " While it is enabled, the server may load no mods at all." : "";
+        const warning = `Warning: "${entry.displayName}" was built for SPT ${builtFor} and will not load on SPT ${spt}.${alsoStops}`;
+        return { ...result, message: `${result.message} ${warning}` };
+      }
+    }
+  } catch {
+    // The install itself succeeded; a check that cannot run must not turn that into a failure.
+  }
+  return result;
+}
+
+async function installArchive(
   clientRoot: string,
   serverRoot: string,
   archivePath: string,
@@ -3460,7 +3532,7 @@ export interface ForgeSptVersion {
 
 // The list of SPT versions Forge itself knows about — used to build a picker instead of
 // relying on free-text entry (avoids typos and invalid versions).
-export async function getForgeSptVersions(): Promise<ForgeSptVersion[]> {
+export async function getForgeSptVersions(fetchImpl: typeof fetch = fetch): Promise<ForgeSptVersion[]> {
   // The API does not accept version_major/minor/patch as a SORT parameter (only as data
   // fields) — sorting by the "version" string would put "3.9.0" after "3.10.0"
   // (alphabetical, not numeric). So we request the separate numbers and sort properly here.
@@ -3468,12 +3540,21 @@ export async function getForgeSptVersions(): Promise<ForgeSptVersion[]> {
   // Endpoint path verified against the live API: /spt/versions returns 200 with real data.
   // (The published docs list this as /spt-versions; that path does not answer. Trust this
   // one — it is what actually works.)
-  const url = `${registryApi()}/spt/versions?per_page=50&fields=version,mod_count,version_major,version_minor,version_patch`;
+  //
+  // Every page, because 50 is the most one holds and there are more versions than that: reading
+  // only the first left out 5.0.0 and 5.0.1. The sort is what makes paging safe, not the order
+  // shown; without one the pages overlap, so some versions come twice and others never.
+  const url = `${registryApi()}/spt/versions?per_page=50&sort=-version&fields=version,mod_count,version_major,version_minor,version_patch`;
   try {
-    const res = await fetch(url, { headers: { Accept: "application/json" } });
-    if (!res.ok) return [];
-    const json: any = await res.json();
-    const list = (json?.data || []).map((v: any) => ({
+    const found = new Map<string, any>();
+    for (let page = 1, last = 1; page <= last && page <= 20; page++) {
+      const res = await fetchImpl(`${url}&page=${page}`, { headers: { Accept: "application/json" } });
+      if (!res.ok) break; // the pages already read are still worth showing
+      const json: any = await res.json();
+      for (const v of json?.data || []) found.set(v.version, v);
+      last = Number(json?.meta?.last_page) || 1;
+    }
+    const list = [...found.values()].map((v: any) => ({
       version: v.version as string,
       modCount: v.mod_count as number,
       major: v.version_major ?? 0,
@@ -3961,6 +4042,34 @@ async function fetchForgeByIds(ids: string[], budget: ForgeBudget): Promise<any[
     if (Array.isArray(json?.data)) results.push(...json.data);
   }
   return results;
+}
+
+/**
+ * What the catalogue offers for a set of GUIDs, resolved for one SPT version. For dependencies
+ * read out of mod files, which name a GUID and nothing else.
+ */
+export async function findForgeModsByGuid(
+  guids: string[],
+  sptVersion: string
+): Promise<Map<string, { modId: number; name: string; version?: string; link?: string }>> {
+  const out = new Map<string, { modId: number; name: string; version?: string; link?: string }>();
+  for (const raw of await fetchForgeByGuids(guids, newForgeBudget(guids.length))) {
+    if (!raw?.guid || !Number.isFinite(Number(raw.id))) continue;
+    const versions: ForgeVersionOption[] = (raw.versions ?? []).map((v: any) => ({
+      version: v?.version,
+      link: v?.link,
+      sptConstraint: v?.spt_version_constraint || undefined
+    }));
+    versions.sort((a, b) => compareVersions(b.version ?? "0", a.version ?? "0"));
+    const build = pickForgeVersionForSpt(versions, sptVersion);
+    out.set(String(raw.guid).toLowerCase(), {
+      modId: Number(raw.id),
+      name: String(raw.name ?? raw.guid),
+      version: build?.version,
+      link: build?.link
+    });
+  }
+  return out;
 }
 
 async function fetchForgeByGuids(guids: string[], budget: ForgeBudget): Promise<any[]> {
@@ -5237,9 +5346,18 @@ export function filterVersionsForSpt(mods: ForgeCatalogMod[], sptVersion: string
       out.push(mod);
       continue;
     }
-    const versions = mod.versions.filter(
-      (v) => checkSptCompatibility(v.sptConstraint, sptVersion) !== "incompatible"
-    );
+    // A build that declares nothing is kept only when it is newer than every build that does
+    // declare something, as in pickForgeVersionForSpt. An older one is from before the author
+    // started declaring, for an SPT long gone. Leaving those in is what offered a 3.8-era Trader
+    // Modding, as the only choice, on SPT 5.
+    const newestDeclared = mod.versions
+      .filter((v) => checkSptCompatibility(v.sptConstraint, sptVersion) !== "unknown")
+      .reduce<string | undefined>((max, v) => (!max || compareVersions(v.version, max) > 0 ? v.version : max), undefined);
+    const versions = mod.versions.filter((v) => {
+      const verdict = checkSptCompatibility(v.sptConstraint, sptVersion);
+      if (verdict === "unknown") return !newestDeclared || compareVersions(v.version, newestDeclared) > 0;
+      return verdict === "compatible";
+    });
     if (versions.length > 0) out.push({ ...mod, versions });
   }
   return out;

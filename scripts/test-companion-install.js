@@ -49,6 +49,10 @@ console.log("which build an SPT version needs");
   // An assumption, stated: a minor we have never seen gets the newest build there is.
   check("a future 4.x gets the newest build", C.companionLineFor("4.2.0"), "spt4.1");
 
+  check("5.0.1 takes the 5.0 build", C.companionLineFor("5.0.1"), "spt5.0");
+  check("a later 5.x gets the newest 5 build", C.companionLineFor("5.2.0"), "spt5.0");
+  check("a major nobody has built for refuses", C.companionLineFor("6.0.0"), undefined);
+
   // Refusals. Each of these would otherwise put an unloadable DLL into user/mods, and that
   // failure is invisible from the manager — the file is there and nothing ever answers.
   check("3.x has no .NET server mods at all", C.companionLineFor("3.9.8"), undefined);

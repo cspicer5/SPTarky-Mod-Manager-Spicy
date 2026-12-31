@@ -53,6 +53,39 @@ check("4.0", "4.0.13", "compatible");
 check("4.0.13", "4.0.13", "compatible");
 check("4.1", "4.0.13", "incompatible");
 
+console.log("\nalternatives, as mods for SPT 5.0 write them");
+// Every spelling here was live in the catalogue the week 5.0.1 came out.
+for (const both of ["~4.1.0 || ~5.0.0", "5.0.X || 4.1.X", "4.1.* || 5.0.*", "5.0.1 || 4.1.7 || 4.1.6", "~4.1.0||~5.0.0"]) {
+  check(both, "5.0.1", "compatible");
+  check(both, "4.1.6", "compatible");
+  check(both, "4.0.13", "incompatible");
+}
+check("any || ~5.0.0", "4.1.6", "incompatible");
+check("any || nonsense", "4.1.6", "unknown");
+
+console.log("\nwildcards");
+for (const wild of ["5.0.x", "5.0.X", "5.0.*", "5.0", "5", "5.x"]) {
+  check(wild, "5.0.1", "compatible");
+  check(wild, "4.1.6", "incompatible");
+}
+check("5.0.x", "5.1.0", "incompatible");
+// "*" promises nothing about versions that came later, so it counts as saying nothing.
+check("*", "5.0.1", "unknown");
+
+console.log("\nhyphen ranges and spaced operators");
+check("5.0.0 - 5.0.1", "5.0.1", "compatible");
+check("5.0.0 - 5.0.1", "5.0.2", "incompatible");
+check("5.0.0 - 5.0.1", "4.1.7", "incompatible");
+check("4.0 - 4.1", "4.1.6", "compatible");
+check(">=4.0.2 < 4.0.9", "4.0.5", "compatible");
+check(">=4.0.2 < 4.0.9", "4.0.9", "incompatible");
+check(">= 5.0.0", "5.0.1", "compatible");
+check(" ~5.0.0", "5.0.1", "compatible");
+check(">=5.0.0-0 <5.1.0", "5.0.1", "compatible");
+check(">=3.11.0 <5.0.0", "5.0.1", "incompatible");
+// An exact pin stays exact: the author named one version and may well have meant it.
+check("5.0.0", "5.0.1", "incompatible");
+
 console.log("\nnothing to go on");
 check(undefined, "4.0.13", "unknown");
 check("", "4.0.13", "unknown");
@@ -98,6 +131,16 @@ console.log("\nfiltering a mod's version list to one SPT version");
   // never stated a target, which is common and not an error.
   const undeclared = mod("Undeclared", [ver("1.0.0", undefined)]);
   eq("a version with no constraint is kept", filterVersionsForSpt([undeclared], "4.0.13")[0].versions.length, 1);
+}
+{
+  // Trader Modding on the day 5.0 came out: a 5.0 build, and one from 2024 that declares nothing.
+  // The old one was offered, installed, and could not load.
+  const old = mod("Trader Modding", [ver("3.0.0", "~5.0.0"), ver("2.0.0", "~4.1.0"), ver("1.7.0", undefined)]);
+  eq("a build from before the author declared anything is not offered", filterVersionsForSpt([old], "5.0.1")[0].versions.map((v) => v.version), ["3.0.0"]);
+  const notYet = mod("Not on 5.0 yet", [ver("2.0.0", "~4.1.0"), ver("1.7.0", undefined)]);
+  eq("nor when it is the only one left", filterVersionsForSpt([notYet], "5.0.1").length, 0);
+  const stopped = mod("Stopped declaring", [ver("3.0.0", undefined), ver("2.0.0", "~4.1.0")]);
+  eq("one newer than every declared build still is", filterVersionsForSpt([stopped], "5.0.1")[0].versions.map((v) => v.version), ["3.0.0"]);
 }
 {
   // Passed through rather than dropped, so it keeps reporting "no version published".

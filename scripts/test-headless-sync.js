@@ -85,6 +85,9 @@ check("refuses when both paths are the same install", r.success, false);
 
 r = copyClientModToHeadless(MAIN, HEADLESS, mod("spt", "client", true));
 check("refuses to copy SPT's own core", r.success, false);
+r = copyClientModToHeadless(MAIN, HEADLESS, mod("sptushonka", "client", true));
+check("nor under its SPT 5.0 name", r.success, false);
+check("refused for what it is, not for being absent here", /not found|missing/i.test(r.message), false);
 
 r = copyClientModToHeadless(MAIN, HEADLESS, mod("NotInstalled", "client", true));
 check("missing source reported, not thrown", r.success, false);

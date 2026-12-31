@@ -267,6 +267,7 @@ const en: Dict = {
   "modlist.orphan": "Orphan",
   "modlist.sptIncompatible": "SPT mismatch",
   "modlist.sptIncompatibleTitle": "The mod itself declares support for SPT {declared}, which doesn't match your selected version. Read from the mod's DLL, no internet needed.",
+  "modlist.sptWrongBuildTitle": "The files of this mod were built for SPT {builtFor}. It will not load on your SPT version, and the game does not say so. Read from the mod's DLL, no internet needed.",
   "modlist.packagePart": "{count}-part package",
   "modlist.packageTooltip": "This mod comes in parts that work together. Enabling or disabling one switches them all. Other parts: {others}",
   "modlist.packageTooltipInferred": "Detected automatically as parts of the same mod (same folder name on both sides). Enabling or disabling one switches them all. Other parts: {others}",

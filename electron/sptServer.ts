@@ -1627,6 +1627,7 @@ function nameKey(addon: RemoteAddon): string {
  */
 function isSptOwnedPlugin(name: string | undefined): boolean {
   const key = clientKey(name);
+  if (key === "sptushonka" || key.startsWith("sptushonka-") || key.startsWith("sptushonka.")) return true; // SPT 5.0
   return key === "spt" || key.startsWith("spt-") || key.startsWith("spt.");
 }
 

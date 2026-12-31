@@ -127,7 +127,8 @@ console.log("\nclient plugins, once a companion can report them");
         // so comparing them standalone reports mods as missing that are sitting on disk.
         { id: "UNTARGHPrepatch.dll", type: "client", version: "3.1.1", versionSource: "declared", enabled: true, area: "patchers" },
         // SPT's own file. Nobody installs or removes it.
-        { id: "spt", type: "client", version: "4.0.13", versionSource: "declared", enabled: true, area: "plugins" }
+        { id: "spt", type: "client", version: "4.0.13", versionSource: "declared", enabled: true, area: "plugins" },
+        { id: "sptushonka", type: "client", version: "5.0.1", versionSource: "declared", enabled: true, area: "plugins" }
       ]
     }),
     [
@@ -143,6 +144,7 @@ console.log("\nclient plugins, once a companion can report them");
   check("and it is in sync rather than half-missing", rowFor(report, "client:blackdiv").issue, undefined);
   check("patchers are left out entirely", report.rows.some((r) => /untargh/i.test(r.key)), false);
   check("as is SPT's own plugin folder", report.rows.some((r) => r.key === "client:spt"), false);
+  check("and its SPT 5.0 name", report.rows.some((r) => r.key === "client:sptushonka"), false);
   check("nothing is invented as missing", report.counts.needInstalling, 0);
 }
 

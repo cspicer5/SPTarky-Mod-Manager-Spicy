@@ -28,6 +28,12 @@ const check = (label, actual, expected) => {
   );
 };
 
+// Assembly versions have four parts and the catalogue's have three: asked about 5.0.1.0, it
+// answers nothing, which used to read as "no dependency information".
+check("a four-part version is asked about as the catalogue writes it", D.catalogueVersion("5.0.1.0"), "5.0.1");
+check("a fourth part that says something is kept", D.catalogueVersion("5.0.1.2"), "5.0.1.2");
+check("a normal version is untouched", [D.catalogueVersion("2.0.0"), D.catalogueVersion("v1.10.0")], ["2.0.0", "1.10.0"]);
+
 /**
  * `guids` and `ids` accept either "guid" or ["guid", "installedVersion"], because a
  * dependency is only worth raising when the mod needs something NEWER than what is there.
@@ -265,6 +271,34 @@ console.log("\nfetching: absent key is not an empty list");
       sum({ reports: [1], missing: [], outdated: [], unavailable: [], conflicts: [], unknown: false }),
       '"SAIN" has everything it needs.'
     );
+
+    {
+      let asked = "";
+      const stub = async (url) => {
+        asked = new URL(url).searchParams.get("mods");
+        return { ok: true, status: 200, json: async () => ({ success: true, data: {} }) };
+      };
+      await D.checkModDependencies(1950, "5.0.1.0", "5.0.1", idx(), stub);
+      check("checking one mod asks for its catalogue version too", asked, "1950:5.0.1");
+    }
+
+    {
+      // The catalogue passed 50 SPT versions with 5.0, and one page holds 50.
+      const { getForgeSptVersions } = require(path.join(dist, "modManager.js"));
+      const v = (version) => {
+        const [version_major, version_minor, version_patch] = version.split(".").map(Number);
+        return { version, mod_count: 1, version_major, version_minor, version_patch };
+      };
+      const pages = [["4.1.7", "3.11.4"], ["5.0.1", "4.1.7", "3.9.8"]];
+      const stub = async (url) => {
+        const page = Number(new URL(url).searchParams.get("page"));
+        return { ok: true, json: async () => ({ data: pages[page - 1].map(v), meta: { last_page: 2 } }) };
+      };
+      const versions = async (impl) => (await getForgeSptVersions(impl)).map((x) => x.version);
+      check("every page of SPT versions is read, newest first, each once", await versions(stub), ["5.0.1", "4.1.7", "3.11.4", "3.9.8"]);
+      const breaks = async (url) => (/page=2/.test(url) ? { ok: false } : stub(url));
+      check("a page that fails keeps the ones before it", await versions(breaks), ["4.1.7", "3.11.4"]);
+    }
 
     console.log(`\n${failures === 0 ? "all checks passed" : `${failures} check(s) failed`}`);
     process.exit(failures === 0 ? 0 : 1);

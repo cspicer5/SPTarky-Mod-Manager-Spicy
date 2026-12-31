@@ -999,6 +999,7 @@ export default function App() {
     title: string;
     note?: string;
     rows: { mod: string; reports: DependencyReport[] }[];
+    wrongSpt?: { mod: string; builtFor: string; stopsServer?: boolean }[];
   } | null>(null);
   const [depBusy, setDepBusy] = useState(false);
   const [addonCatalogueSize, setAddonCatalogueSize] = useState(0);
@@ -2626,7 +2627,7 @@ export default function App() {
       checkForgeForNewMods(previousKeys, updated);
       // Asked AFTER the install, so the mod itself counts as present and the answer reflects
       // what is actually on disk rather than what was about to be.
-      await reportDependenciesFor(mod.id, version.version, mod.name);
+      await reportDependenciesFor(mod.id, version.version, mod.name, mod.guid);
     }
   }
 
@@ -2639,8 +2640,8 @@ export default function App() {
    * A failure to CHECK is still reported, because that is not the same as nothing being
    * wrong — it is not knowing.
    */
-  async function reportDependenciesFor(modId: number, version: string, modName: string) {
-    const res = await window.modManagerAPI.checkModDependencies(modId, version);
+  async function reportDependenciesFor(modId: number, version: string, modName: string, guid?: string) {
+    const res = await window.modManagerAPI.checkModDependencies(modId, version, guid);
     if (!res.success || !res.check) {
       if (res.message) pushToast(tMsg(res.message), false);
       return;
@@ -2674,6 +2675,7 @@ export default function App() {
     const rows = res.rows ?? [];
     setDepPanel({
       title: "Dependency check",
+      wrongSpt: res.wrongSpt,
       // The count of mods the catalogue could not answer for is part of the result: an empty
       // list means "nothing found among those checked", not "everything is fine".
       note:
@@ -3545,6 +3547,7 @@ export default function App() {
               title={depPanel.title}
               note={depPanel.note}
               rows={depPanel.rows}
+              wrongSpt={depPanel.wrongSpt}
               busy={depBusy}
               onInstall={handleInstallDependency}
               onInstallAll={handleInstallAllDependencies}
@@ -4377,7 +4380,11 @@ function ModList({
                 {mod.sptCompatibility === "incompatible" && (
                   <span
                     className="meta-chip forge-chip-incompatible"
-                    title={t("modlist.sptIncompatibleTitle", { declared: mod.sptVersion ?? "" })}
+                    title={
+                      mod.builtForSpt && mod.builtForSpt !== mod.sptVersion
+                        ? t("modlist.sptWrongBuildTitle", { builtFor: mod.builtForSpt })
+                        : t("modlist.sptIncompatibleTitle", { declared: mod.sptVersion ?? "" })
+                    }
                   >
                     {t("modlist.sptIncompatible")}
                   </span>
