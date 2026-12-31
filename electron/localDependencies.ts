@@ -164,13 +164,18 @@ export function findUnmetDependencies(
     for (const dll of dllsUnder(dir)) read(dll)?.pluginGuids.forEach((g) => provide("client", g, { enabled: true }));
   }
   for (const mod of mods) {
-    for (const dll of dllsUnder(mod.path)) {
-      const declared = read(dll);
-      if (!declared) continue;
+    const files = dllsUnder(mod.path).map(read).filter((d) => d !== null);
+    for (const declared of files) {
       const own = { mod: mod.name, enabled: mod.enabled, version: mod.version };
       if (mod.type === "client") declared.pluginGuids.forEach((g) => provide("client", g, own));
       else if (declared.serverGuid) provide("server", declared.serverGuid, own);
-      if (mod.enabled) needs.push(...declared.dependencies.filter((d) => d.required).map((dep) => ({ mod, dep })));
+      // A plugin that needs another plugin of its own mod is an optional extra for a third one:
+      // MergeConsumables ships MergeConsumablesFika.dll, which needs MergeConsumables and Fika.
+      // Without Fika only that file is skipped and the mod works, so the mod does not need Fika.
+      const isExtra = declared.dependencies.some(
+        (d) => d.required && files.some((f) => f !== declared && f.pluginGuids.some((g) => g.toLowerCase() === d.guid.toLowerCase()))
+      );
+      if (mod.enabled && !isExtra) needs.push(...declared.dependencies.filter((d) => d.required).map((dep) => ({ mod, dep })));
     }
   }
 

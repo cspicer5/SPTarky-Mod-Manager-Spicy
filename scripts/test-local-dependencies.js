@@ -199,6 +199,16 @@ const plugin = (guid, refs, extra = {}) => buildAssembly({ name: guid, refs, plu
     check("SPT's own plugins count", unmet([needs("a", { guid: "com.sptushonka.core", version: "~5.0.0" }, { guid: "com.bepis.bepinex.configurationmanager" })]), []);
     check("a disabled mod needs nothing", unmet([{ ...needs("a", { guid: "com.lib" }), enabled: false }]), []);
 
+    // MergeConsumables as shipped: the plugin, and a second one for use with Fika.
+    const pair = (mainNeeds) => {
+      const dir = path.join(root, "unmet", `pair-${mainNeeds.length}`);
+      write(path.join(dir, "Merge.dll"), plugin("com.merge", IL2CPP, { depends: mainNeeds }));
+      write(path.join(dir, "MergeFika.dll"), plugin("com.merge.fika", IL2CPP, { depends: [{ guid: "com.fika.core" }, { guid: "com.merge" }] }));
+      return { name: "Merge", type: "client", enabled: true, version: "1.0.0", path: dir };
+    };
+    check("an optional extra for Fika does not make the mod need Fika", unmet([pair([])]), []);
+    check("what the mod itself needs still counts", unmet([pair([{ guid: "com.lib" }])]), ["Merge:com.lib:missing"]);
+
     const srv = (name, guid, deps) => mod(name, "server", buildAssembly({ name, serverMod: { guid, deps } }));
     check("a server mod's", unmet([srv("s", "com.s", { "com.lib": "~1.0.0" })]), ["s:com.lib:missing"]);
     check("a client plugin does not satisfy a server mod", unmet([srv("s", "com.s", { "com.lib": "~1.0.0" }), lib()]), ["s:com.lib:missing"]);
