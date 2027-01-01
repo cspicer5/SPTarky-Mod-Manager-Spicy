@@ -10,7 +10,7 @@ const os = require("os");
 const path = require("path");
 const { execFileSync } = require("child_process");
 
-const { buildSwapScript } = require(path.join(__dirname, "..", "dist-electron", "selfUpdate.js"));
+const { buildSwapScript, updatePaths, prepareWorkFolder } = require(path.join(__dirname, "..", "dist-electron", "selfUpdate.js"));
 
 let failures = 0;
 const check = (label, actual, expected) => {
@@ -19,11 +19,20 @@ const check = (label, actual, expected) => {
   console.log(`  ${ok ? "PASS" : "FAIL"}  ${label}${ok ? "" : `\n          expected ${expected}, got ${actual}`}`);
 };
 
+/** Removes a test folder. The relaunched dummy app may still be standing in it for a moment. */
+function cleanUp(root) {
+  try {
+    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+  } catch {
+    /* a leftover temp folder must never fail the test, or hide the checks after it */
+  }
+}
+
 function scenario(name, { stagingHasExe }) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "sptarky-swap-"));
   const install = path.join(root, "app");
-  const staging = path.join(root, ".sptarky-update-staging");
-  const backup = path.join(root, ".sptarky-update-backup");
+  // The real layout, from the function the updater itself uses.
+  const { work, staging, backup, script: scriptPath } = updatePaths(install);
   const exeName = "App.cmd";
 
   fs.mkdirSync(install, { recursive: true });
@@ -35,7 +44,6 @@ function scenario(name, { stagingHasExe }) {
   if (stagingHasExe) fs.writeFileSync(path.join(staging, exeName), "@echo off\r\nexit\r\n");
   fs.writeFileSync(path.join(staging, "version.txt"), "NEW");
 
-  const scriptPath = path.join(root, "apply.cmd");
   // The pid is no longer consulted at all: the script retries the MOVE, which fails exactly
   // while the folder is locked. Polling a pid meant hanging inside `tasklist | find` in a
   // detached console with no stdin, leaving a visible window and never updating anything.
@@ -74,9 +82,11 @@ function scenario(name, { stagingHasExe }) {
     exePresent: fs.existsSync(path.join(install, exeName)),
     backupLeftBehind: fs.existsSync(backup),
     stagingLeftBehind: fs.existsSync(staging),
-    scriptLeftBehind: fs.existsSync(scriptPath)
+    scriptLeftBehind: fs.existsSync(scriptPath),
+    besideInstall: fs.readdirSync(root).sort().join(","),
+    logKept: fs.existsSync(path.join(work, "sptarky-update.log"))
   };
-  fs.rmSync(root, { recursive: true, force: true });
+  cleanUp(root);
   return result;
 }
 
@@ -133,6 +143,51 @@ check("executable present", good.exePresent, true);
 check("backup cleaned up on success", good.backupLeftBehind, false);
 check("staging cleaned up", good.stagingLeftBehind, false);
 check("script deletes itself", good.scriptLeftBehind, false);
+check("nothing but the work folder is left beside the install", good.besideInstall, ".sptarky-update,app");
+check("the log is kept in the work folder", good.logKept, true);
+
+/*
+ * The app in a folder at the root of C:. Windows lets an ordinary user create folders there
+ * but not files, so a zip, script or log placed directly beside the install is refused
+ * (EPERM on C:\.sptarky-update.zip) and the app can never update itself.
+ */
+console.log("\nno file is ever placed directly beside the install");
+{
+  const p = updatePaths("C:\\SPTarky");
+  check("the work folder is beside the install, so the swap stays on one volume", p.work, "C:\\.sptarky-update");
+  const { work, ...inside } = p;
+  for (const [name, where] of Object.entries(inside)) check(`${name} is inside it`, path.dirname(where), work);
+
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "sptarky-rights-"));
+  const install = path.join(root, "app");
+  fs.mkdirSync(install);
+  const icacls = (...args) => execFileSync("icacls", args, { stdio: "ignore" });
+  // (WD) on a folder is "create files"; (AD), "create folders", is left alone. *S-1-1-0 is Everyone.
+  icacls(root, "/deny", "*S-1-1-0:(WD)");
+  let looseFile = "allowed";
+  try {
+    fs.writeFileSync(path.join(root, "loose.zip"), "x");
+  } catch (err) {
+    looseFile = err.code;
+  }
+  // An elevated session (SSH, CI) holds the restore privilege, which ignores folder rights, so
+  // there is nothing to measure. Said out loud rather than passed: run it from a normal prompt.
+  const enforced = looseFile !== "allowed";
+  if (!enforced) console.log("  SKIP  folder rights are not enforced in this elevated session");
+  else check("the test folder really refuses files, as C: does", looseFile, "EPERM");
+  check("the updater can still work there", prepareWorkFolder(install).ok, true);
+  check("and leaves no test file behind", fs.readdirSync(updatePaths(install).work).length, 0);
+
+  fs.rmSync(updatePaths(install).work, { recursive: true, force: true });
+  icacls(root, "/deny", "*S-1-1-0:(AD)");
+  const refused = prepareWorkFolder(install);
+  if (enforced) {
+    check("a folder that refuses both is reported before downloading", refused.ok, false);
+    check("and the message says what to do", /Run as administrator/.test(refused.message ?? ""), true);
+  }
+  icacls(root, "/remove:d", "*S-1-1-0");
+  cleanUp(root);
+}
 
 /*
  * A genuinely locked folder — the case that was never covered, and the one that broke.
@@ -223,7 +278,7 @@ check("script deletes itself", good.scriptLeftBehind, false);
   } catch {
     /* best effort */
   }
-  fs.rmSync(root2, { recursive: true, force: true });
+  cleanUp(root2);
 }
 
 /*
@@ -296,7 +351,7 @@ check("script deletes itself", good.scriptLeftBehind, false);
   } catch {
     /* best effort */
   }
-  fs.rmSync(root3, { recursive: true, force: true });
+  cleanUp(root3);
 }
 
 // The safety net. If the swapped-in folder has no executable the app would be unlaunchable,

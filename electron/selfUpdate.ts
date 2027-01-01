@@ -5,7 +5,7 @@
  * overwrite. The sequence is:
  *
  *   1. download the release zip and check it is actually a zip that contains the app;
- *   2. extract it to a staging folder BESIDE the install;
+ *   2. extract it to a staging folder in a work folder BESIDE the install;
  *   3. write a small .cmd that waits for this process to exit, moves the current install
  *      aside as a backup, moves staging into place, and relaunches;
  *   4. if anything in that fails, the script puts the backup back and relaunches that.
@@ -14,6 +14,11 @@
  * `move` cannot cross volumes. The app is typically installed on D: while %TEMP% is on C:,
  * so a temp-based staging folder would fail at the last step — after the current install had
  * already been moved aside. Keeping everything on one volume makes the swap a rename.
+ *
+ * All of it goes in ONE folder, never as loose files beside the install. At the root of the
+ * system drive Windows lets an ordinary user create folders but not files, so with the app in
+ * C:\SPTarky-... the zip itself was refused: "EPERM: operation not permitted, open
+ * 'C:\.sptarky-update.zip'". Inside a folder the user made, files are allowed.
  */
 import fs from "fs";
 import path from "path";
@@ -134,6 +139,38 @@ function download(url: string, dest: string, onProgress?: (received: number, tot
   });
 }
 
+/** Where an update keeps its files: everything inside one folder beside the install. */
+export function updatePaths(installDir: string) {
+  const work = path.join(path.dirname(installDir), ".sptarky-update");
+  return {
+    work,
+    zip: path.join(work, "update.zip"),
+    staging: path.join(work, "staging"),
+    backup: path.join(work, "backup"),
+    script: path.join(work, "sptarky-apply-update.cmd"),
+    shim: path.join(work, "sptarky-apply-update.vbs")
+  };
+}
+
+/** Creates the work folder and proves a file can be written in it, before downloading 120 MB. */
+export function prepareWorkFolder(installDir: string): { ok: boolean; message?: string } {
+  const { work } = updatePaths(installDir);
+  const probe = path.join(work, ".write-test");
+  try {
+    fs.mkdirSync(work, { recursive: true });
+    fs.writeFileSync(probe, "");
+    fs.rmSync(probe, { force: true });
+    return { ok: true };
+  } catch (err: any) {
+    return {
+      ok: false,
+      message:
+        `Update failed: Windows won't let the app write to ${path.dirname(installDir)} (${err?.code ?? err}). ` +
+        "Close the app, right-click it and choose \"Run as administrator\", then update again. Your install was not touched."
+    };
+  }
+}
+
 export interface ApplyUpdateOptions {
   release: AppRelease;
   /** Directory the running executable lives in. */
@@ -155,10 +192,9 @@ export async function prepareUpdate(opts: ApplyUpdateOptions): Promise<{ success
     return { success: false, message: `Release ${release.tag} has no Windows download attached.` };
   }
 
-  const parent = path.dirname(installDir);
-  const staging = path.join(parent, ".sptarky-update-staging");
-  const backup = path.join(parent, ".sptarky-update-backup");
-  const zipPath = path.join(parent, ".sptarky-update.zip");
+  const { work, staging, backup, zip: zipPath, script, shim } = updatePaths(installDir);
+  const folder = prepareWorkFolder(installDir);
+  if (!folder.ok) return { success: false, message: folder.message! };
 
   /*
    * Electron patches `fs` so that ANY path containing ".asar" is treated as an archive to
@@ -166,7 +202,7 @@ export async function prepareUpdate(opts: ApplyUpdateOptions): Promise<{ success
    * `resources/app.asar`, so extracting one from inside the app made adm-zip write the file
    * and then fail to chmod it:
    *
-   *   ENOENT: no such file or directory, chmod '...\.sptarky-update-staging\resources\app.asar'
+   *   ENOENT: no such file or directory, chmod '...\staging\resources\app.asar'
    *
    * The same extraction succeeds in plain Node, which is exactly why this shipped: nothing
    * short of running it inside Electron could have caught it. `process.noAsar` turns the
@@ -213,7 +249,6 @@ export async function prepareUpdate(opts: ApplyUpdateOptions): Promise<{ success
 
     fs.rmSync(zipPath, { force: true });
 
-    const script = path.join(parent, "sptarky-apply-update.cmd");
     fs.writeFileSync(script, buildSwapScript({ installDir, staging, backup, exeName, pid, script }), "utf-8");
 
     /*
@@ -225,7 +260,6 @@ export async function prepareUpdate(opts: ApplyUpdateOptions): Promise<{ success
      * window style of 0 is the one way to start a console program on Windows with no window
      * at all, and `false` means do not wait, so the shim exits immediately.
      */
-    const shim = path.join(parent, "sptarky-apply-update.vbs");
     fs.writeFileSync(
       shim,
       `CreateObject("WScript.Shell").Run "cmd /c ""${script}""", 0, False\r\n`,
@@ -237,7 +271,7 @@ export async function prepareUpdate(opts: ApplyUpdateOptions): Promise<{ success
       stdio: "ignore",
       windowsHide: true,
       /*
-       * Started from the install's PARENT, never from inside the install.
+       * Started from the work folder, never from inside the install.
        *
        * Without this the child inherits this process's working directory, which for an app
        * launched from Explorer is the exe's own folder — and a folder cannot be moved while
@@ -246,7 +280,7 @@ export async function prepareUpdate(opts: ApplyUpdateOptions): Promise<{ success
        * also does `cd /d "%~dp0"` for itself; both are needed, since each process holds the
        * directory independently.
        */
-      cwd: parent
+      cwd: work
     });
     child.unref();
 
@@ -293,7 +327,7 @@ rem hands the child the PARENT's working directory, and an app started from Expl
 rem set to its own exe folder -- so this script was standing inside the folder it was trying
 rem to move, and the move could never succeed no matter how long it waited. It retried 90
 rem times, gave up, deleted itself and relaunched the OLD version, leaving nothing behind to
-rem explain why. %~dp0 is this script's own folder, which is the install's parent.
+rem explain why. %~dp0 is this script's own folder, which is the work folder beside the install.
 cd /d "%~dp0"
 
 set "INSTALL=${o.installDir}"
